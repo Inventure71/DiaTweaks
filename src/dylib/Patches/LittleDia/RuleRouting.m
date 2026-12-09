@@ -6,9 +6,11 @@
 static NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *DPExternalLinks;
 static NSMapTable *DPWebPagesByNavigation, *DPBrowsersByNavigation;
 static const NSTimeInterval DPRouteWait = 5;
+static uintptr_t DPExternalCallSite;
 
 BOOL DPLittleDiaRuleRoutingActive(void) {
-    return DPExternalLinks && DPLittleDia.on && DPLittleDiaFollowRules.on && NSThread.isMainThread;
+    return DPExternalLinks && !DPLittleDiaRulePopups.unavailable &&
+        DPLittleDia.on && DPLittleDiaFollowRules.on && DPLittleDiaRulePopups.on && NSThread.isMainThread;
 }
 
 static void DPForgetExternalLink(NSString *address, NSDictionary *entry) {
@@ -67,9 +69,8 @@ NSString *DPLittleDiaRulePageAddress(id page) {
 // Dia 1.60.1 uses this call site after its asynchronous external URL routing completes.
 // The first navigation of an ordinary new tab uses the same Objective-C selector.
 static BOOL DPRuleNavigationIsExternal(void) {
-    uintptr_t site = (uintptr_t)_dyld_get_image_header(0) + 0x61a3500;
     for (NSNumber *address in NSThread.callStackReturnAddresses)
-        if (address.unsignedLongLongValue == site) return YES;
+        if (address.unsignedLongLongValue == DPExternalCallSite) return YES;
     return NO;
 }
 
@@ -113,24 +114,61 @@ static id DPRuleNavigation_load(id self, SEL _cmd, NSURL *url, NSURL *origin) {
     return nil;
 }
 
-void DPInstallLittleDiaRuleRouting(void) {
-    // Unknown builds stay on Dia's own routing path until the external call site is verified.
-    const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(0);
-    if (!header || header->magic != MH_MAGIC_64) return;
+static uintptr_t DPRuleCallSite(const struct mach_header_64 *header) {
+    if (!header || header->magic != MH_MAGIC_64) return 0;
     const struct load_command *command = (const struct load_command *)(header + 1);
     for (uint32_t index = 0; index < header->ncmds; index++) {
         if (command->cmd == LC_UUID) {
+            // Apple Silicon Dia 1.60.1 (92169). Other builds keep Dia's tab routing.
             const uint8_t expected[] = {0x84, 0x7a, 0x5c, 0x59, 0x4a, 0x95, 0x34, 0xbd, 0xa1, 0x93, 0x03, 0x76, 0x42, 0x7b, 0xba, 0x31};
-            if (memcmp(((const struct uuid_command *)command)->uuid, expected, sizeof(expected))) return;
-            DPExternalLinks = [NSMutableDictionary dictionary];
-            DPWebPagesByNavigation = [NSMapTable weakToWeakObjectsMapTable];
-            DPBrowsersByNavigation = [NSMapTable weakToWeakObjectsMapTable];
-            DPInstallLittleDiaRulePopup();
-            DPInstallLittleDiaRuleFocus();
-            DPHook(DPDiaBrowser, @selector(createWebContents:), (IMP)DPRuleBrowser_createWebContents);
-            DPHook(DPDiaNavigationController, @selector(load:initiatorOrigin:), (IMP)DPRuleNavigation_load);
-            return;
+            if (memcmp(((const struct uuid_command *)command)->uuid, expected, sizeof(expected))) return 0;
+            return (uintptr_t)header + 0x61a3500;
         }
         command = (const struct load_command *)((const char *)command + command->cmdsize);
     }
+    return 0;
 }
+
+static BOOL DPInstallRuleHooks(void) {
+    Class browser = objc_getClass(DPDiaBrowser);
+    Class navigation = objc_getClass(DPDiaNavigationController);
+    Class page = objc_getClass(DPDiaWebContents);
+    Class delegate = objc_getClass(DPDiaBrowserDelegate);
+    SEL create = @selector(createWebContents:), load = @selector(load:initiatorOrigin:);
+    if (!class_getInstanceMethod(browser, create) || !class_getInstanceMethod(navigation, load) ||
+        !class_getInstanceMethod(browser, @selector(triggerExtensionOmniboxInput:inputText:disposition:)) ||
+        !class_getInstanceMethod(page, @selector(navigationController)) ||
+        !class_getInstanceMethod(page, @selector(closeWithForegroundCommitTiming:)) ||
+        !class_getInstanceMethod(delegate, @selector(browser:didCreateNewWebContents:isActive:)) ||
+        !DPInstallLittleDiaRuleFocus()) return NO;
+    DPHookClass(browser, create, (IMP)DPRuleBrowser_createWebContents);
+    DPHookClass(navigation, load, (IMP)DPRuleNavigation_load);
+    return DPIsHooked(browser, create, (IMP)DPRuleBrowser_createWebContents) &&
+        DPIsHooked(navigation, load, (IMP)DPRuleNavigation_load);
+}
+
+static void DPInstallLittleDiaRuleRouting(void) {
+    DPExternalCallSite = DPRuleCallSite((const struct mach_header_64 *)_dyld_get_image_header(0));
+    if (!DPExternalCallSite || !DPInstallRuleHooks()) {
+        DPLittleDiaRulePopups.unavailable = YES;
+        DPLittleDiaRulePopups.on = NO;
+        return;
+    }
+    DPWebPagesByNavigation = [NSMapTable weakToWeakObjectsMapTable];
+    DPBrowsersByNavigation = [NSMapTable weakToWeakObjectsMapTable];
+    DPInstallLittleDiaRulePopup();
+    DPExternalLinks = [NSMutableDictionary dictionary];
+}
+
+DP_PATCH(DPLittleDiaRulePopups) {
+    .key = @"littleDiaRulePopups",
+    .order = 104,
+    .title = @"Open in Little Dia",
+    .detail = @"Opens external links in Little Dia on your current desktop, using the profile Dia selects.",
+    .symbol = @"macwindow.on.rectangle rectangle.on.rectangle",
+    .tint = @"systemMintColor",
+    .requires = @"littleDiaFollowRules",
+    .experimental = YES,
+    .classes = DPClasses(DPDiaBrowser, DPDiaWebContents, DPDiaNavigationController, DPDiaBrowserDelegate, DPDiaWindow),
+    .install = DPInstallLittleDiaRuleRouting,
+};

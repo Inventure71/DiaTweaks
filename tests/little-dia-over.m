@@ -1,6 +1,5 @@
 #import "Patches/LittleDia/Route.m"
 
-void DPInstallLittleDiaRuleRouting(void) {}
 void DPLittleDiaTrackExternalLinks(NSArray<NSURL *> *urls) {}
 
 DPPatch DPLittleDia, DPLittleDiaFollowRules, DPLittleDiaRemember;

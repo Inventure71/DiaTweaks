@@ -171,7 +171,6 @@ void DPOpenBlankLittleDia(void) {
 }
 
 void DPInstallLittleDiaRoute(void) {
-    DPInstallLittleDiaRuleRouting();
     DPHook(DPDiaOpenURLEvents, @selector(handleEvent:withReplyEvent:), (IMP)DPOpenURLEvents_handle);
     DPHook(DPDiaAppDelegate, @selector(application:openURLs:), (IMP)DPAppDelegate_openURLs);
 }

@@ -6,8 +6,7 @@ static NSHashTable<NSWindow *> *DPDeferredWindows;
 
 // Dia can focus the provisional tab's window before Little Dia claims its popup.
 static void DPWindow_makeKeyAndOrderFrontForRule(NSWindow *window, SEL _cmd, id sender) {
-    if (DPLittleDia.on && DPLittleDiaFollowRules.on && NSThread.isMainThread &&
-        DPRoutingBrowsers.count && !window.isOnActiveSpace) {
+    if (DPLittleDiaRuleRoutingActive() && DPRoutingBrowsers.count && !window.isOnActiveSpace) {
         for (id browser in DPRoutingBrowsers) {
             if (DPBrowserWindow(browser) == window) {
                 [DPDeferredWindows addObject:window];
@@ -32,8 +31,9 @@ void DPEndLittleDiaRuleFocus(id browser, BOOL nativeFallback) {
     if (nativeFallback) [window makeKeyAndOrderFront:nil];
 }
 
-void DPInstallLittleDiaRuleFocus(void) {
+BOOL DPInstallLittleDiaRuleFocus(void) {
     DPRoutingBrowsers = [NSCountedSet set];
     DPDeferredWindows = [NSHashTable weakObjectsHashTable];
     DPHook(DPDiaWindow, @selector(makeKeyAndOrderFront:), (IMP)DPWindow_makeKeyAndOrderFrontForRule);
+    return DPIsHooked(objc_getClass(DPDiaWindow), @selector(makeKeyAndOrderFront:), (IMP)DPWindow_makeKeyAndOrderFrontForRule);
 }

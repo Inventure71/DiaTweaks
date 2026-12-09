@@ -135,7 +135,7 @@ static void checkRuleFocus(void) {
     id routedBrowser = [NSObject new], second = [NSObject new];
     [gWindowByBrowser setObject:target forKey:routedBrowser];
     [gWindowByBrowser setObject:target forKey:second];
-    DPLittleDia.on = DPLittleDiaFollowRules.on = YES;
+    DPLittleDia.on = DPLittleDiaFollowRules.on = DPLittleDiaRulePopups.on = YES;
     DPBeginLittleDiaRuleFocus(routedBrowser);
     [target makeKeyAndOrderFront:nil];
     [other makeKeyAndOrderFront:nil];
@@ -155,7 +155,7 @@ static void checkRuleFocus(void) {
     expect(target.focusCalls == 2, @"a successful popup drops deferred focus and same-desktop focus passes through");
     [target makeKeyAndOrderFront:nil];
     expect(target.focusCalls == 3, @"normal focus resumes after routing ends");
-    DPLittleDiaFollowRules.on = NO;
+    DPLittleDiaFollowRules.on = DPLittleDiaRulePopups.on = NO;
 }
 
 @interface FakeEvent : NSObject <NSCopying>
@@ -218,12 +218,23 @@ static void reset(FakeBrowser *browser) {
     gSavedFrame = NSZeroRect;
     DPLittleDia.on = YES;
     DPLittleDiaFollowRules.on = NO;
+    DPLittleDiaRulePopups.on = NO;
     DPLittleDiaRemember.on = NO;
 }
 
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        expect(DPLittleDiaRulePopups.experimental && !DPLittleDiaRulePopups.defaultOn &&
+               [DPLittleDiaRulePopups.requires isEqualToString:@"littleDiaFollowRules"],
+               @"the popup option is experimental, off by default and requires Follow Link Rules");
+        DPLittleDiaRulePopups.on = YES;
+        DPLittleDiaRulePopups.install();
+        expect(DPLittleDiaRulePopups.unavailable && !DPLittleDiaRulePopups.on && !DPExternalLinks,
+               @"an unknown executable makes only the experimental option unavailable");
+        expect(!DPInstallRuleHooks(), @"missing required methods prevent routing hooks from installing");
+        DPLittleDiaRulePopups.unavailable = NO;
+        DPExternalLinks = [NSMutableDictionary dictionary];
         checkRuleFocus();
         // Held Option sends links to a tab, and the pointer picks the screen: neither may come from the host.
         DPHookClass(object_getClass(NSEvent.class), @selector(modifierFlags), (IMP)DPEvent_modifierFlags);
@@ -231,7 +242,6 @@ int main(void) {
         gExpected = [NSMutableArray array];
         gOriginalEvents = [NSMutableArray array];
         gOriginalOpenURLs = [NSMutableArray array];
-        DPExternalLinks = [NSMutableDictionary dictionary];
         gBrowserByWindow = [NSMapTable weakToStrongObjectsMapTable];
         gLittleWindows = [NSHashTable weakObjectsHashTable];
         DPPutAway = [NSMutableArray array];
@@ -303,7 +313,29 @@ int main(void) {
         DPLittleDiaFollowRules.on = YES;
         [manager handleEvent:makeGetURL(@"https://example.com/rules", getpid() + 1, YES) withReplyEvent:nullReply];
         [delegate application:NSApp openURLs:@[ [NSURL URLWithString:@"https://example.com/rules-delegate"] ]];
-        expect(browser.sentPayloads.count == 0 && gOriginalEvents.count == 1 && gOriginalOpenURLs.count == 1, @"Follow Rules passes both GURL and openURLs untouched");
+        expect(browser.sentPayloads.count == 0 && gOriginalEvents.count == 1 && gOriginalOpenURLs.count == 1 && !DPExternalLinks.count,
+               @"Follow Link Rules alone passes external links to Dia without tracking a popup");
+
+        reset(browser);
+        DPLittleDiaRulePopups.on = YES;
+        [manager handleEvent:makeGetURL(@"https://example.com/rules-off", getpid() + 1, YES) withReplyEvent:nullReply];
+        expect(browser.sentPayloads.count == 1 && !gOriginalEvents.count && !DPExternalLinks.count,
+               @"turning Follow Link Rules off restores the ordinary Little Dia route");
+
+        reset(browser);
+        DPLittleDiaFollowRules.on = DPLittleDiaRulePopups.on = YES;
+        DPLittleDiaRulePopups.unavailable = YES;
+        [manager handleEvent:makeGetURL(@"https://example.com/unavailable", getpid() + 1, YES) withReplyEvent:nullReply];
+        expect(!browser.sentPayloads.count && gOriginalEvents.count == 1 && !DPExternalLinks.count,
+               @"an unavailable experimental option leaves Follow Link Rules in control");
+        DPLittleDiaRulePopups.unavailable = NO;
+
+        reset(browser);
+        DPLittleDiaFollowRules.on = DPLittleDiaRulePopups.on = YES;
+        [manager handleEvent:makeGetURL(@"https://example.com/rules", getpid() + 1, YES) withReplyEvent:nullReply];
+        [delegate application:NSApp openURLs:@[ [NSURL URLWithString:@"https://example.com/rules-delegate"] ]];
+        expect(browser.sentPayloads.count == 0 && gOriginalEvents.count == 1 && gOriginalOpenURLs.count == 1,
+               @"the experimental option still gives Dia both events to resolve");
         expect(DPExternalLinks.count == 2 && DPNextExternalLink(@"https://example.com/rules") &&
                DPNextExternalLink(@"https://example.com/rules-delegate"),
                @"Follow Rules tracks the external URLs without choosing the front browser");
