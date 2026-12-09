@@ -324,6 +324,10 @@ int main(void) {
         DPHookClass(NSUserDefaults.class, @selector(initWithSuiteName:), (IMP)DPDefaults_initWithSuite);
         DPHookClass(NSApp.class, @selector(windows), (IMP)DPApp_windows);
         DPHookClass(NSApp.class, @selector(orderedWindows), (IMP)DPApp_orderedWindows);
+        // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
+        Class ntpPageClass = DPRegisterClass(DPDiaNewTabPage, NSView.class);
+        Class peek160Cls = DPRegisterClass(DPDiaPeekHostView160, NSView.class);
+        Class peek159Cls = DPRegisterClass(DPDiaPeekHostView, NSView.class);
 
         Class tileCls = objc_getClass(DPDiaWindowBackgroundTile);
         IMP layerShadow = class_getMethodImplementation(CALayer.class, @selector(setShadowPath:));
@@ -737,7 +741,6 @@ int main(void) {
         NSView *ntpWrap = [[NSView alloc] initWithFrame:ntpPanel.bounds];
         [ntpWrap addSubview:ntpBar];
         [ntpPanel addSubview:ntpWrap];
-        Class ntpPageClass = DPRegisterClass(DPDiaNewTabPage, NSView.class);
         NSView *ntpPage = [[ntpPageClass alloc] initWithFrame:NSMakeRect(0, 0, 1000, 800)];
         NSView *ntpInner = [[NSView alloc] initWithFrame:ntpPage.bounds];
         [ntpInner addSubview:ntpPanel];
@@ -824,7 +827,6 @@ int main(void) {
         CHECK(DPDragMouse(sameDrag) == nil && DPPressed == nil && gWindowDragCalls == 1,
               "same-window drag beyond slop starts performWindowDragWithEvent:");
 
-        Class peek160Cls = DPRegisterClass(DPDiaPeekHostView160, NSView.class);
         NSView *peek160 = [[peek160Cls alloc] initWithFrame:NSMakeRect(200, 100, 500, 400)];
         NSView *peek160Wrap = [[NSView alloc] initWithFrame:peek160.bounds];
         WebContentsHostView *peek160Web = [[WebContentsHostView alloc] initWithFrame:peek160Wrap.bounds];
@@ -844,7 +846,6 @@ int main(void) {
               "regular tab page outside PeekHostView still starts performWindowDragWithEvent:");
         [peek160 removeFromSuperview];
 
-        Class peek159Cls = DPRegisterClass(DPDiaPeekHostView, NSView.class);
         NSView *peek159 = [[peek159Cls alloc] initWithFrame:NSMakeRect(200, 100, 500, 400)];
         NSView *peek159Wrap = [[NSView alloc] initWithFrame:peek159.bounds];
         WebContentsHostView *peek159Web = [[WebContentsHostView alloc] initWithFrame:peek159Wrap.bounds];

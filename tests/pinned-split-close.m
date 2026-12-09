@@ -523,6 +523,11 @@ static void TestCloseItemAndOverlays(NSWindow *window, _TtC6Window24PlatformWind
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
+        Class card = objc_allocateClassPair(NSView.class, "DPPeekCard", 0);
+        objc_registerClassPair(card);
+        Class overlay = objc_allocateClassPair(NSView.class, "DPCommandBarOverlay", 0);
+        objc_registerClassPair(overlay);
         DPInstallPinnedSplitClose();
 
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
@@ -620,8 +625,6 @@ int main(void) {
         CHECK(closeClicks == 4 && controller->originalCalls == 7, "a pinned split behind another tab keeps ⌘W");
         activeTabID = DPUUIDText(0x10);
 
-        Class card = objc_allocateClassPair(NSView.class, "DPPeekCard", 0);
-        objc_registerClassPair(card);
         NSView *peek = [[card alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
         [window.contentView addSubview:peek];
         [controller closeFocusedContent:nil];
@@ -639,8 +642,6 @@ int main(void) {
         [window endSheet:sheet];
         [sheet close];
 
-        Class overlay = objc_allocateClassPair(NSView.class, "DPCommandBarOverlay", 0);
-        objc_registerClassPair(overlay);
         NSView *bar = [[overlay alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
         [window.contentView addSubview:bar];
         [controller closeFocusedContent:nil];

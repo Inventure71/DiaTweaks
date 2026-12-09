@@ -1,6 +1,7 @@
 #import "StdPatch/Hide.h"
 #import <objc/message.h>
 #import <os/log.h>
+#import <mach-o/dyld.h>
 #import <pthread.h>
 #import <stdatomic.h>
 
@@ -21,6 +22,54 @@ static BOOL DPSameClassName(const char *actual, const char *name) {
     return !*actual;
 }
 
+// A class that isn't there is remembered too: looking a missing Swift name up walks Swift's metadata, slow enough to
+// stall layout when a rule names a class only another Dia version has. A library loaded later can bring the class,
+// so every image load makes the remembered misses check again.
+typedef struct {
+    const char *name;
+    _Atomic(uint32_t) images;
+} DPMissingClass;
+
+static _Atomic(uint32_t) DPImagesLoaded;
+
+static void DPImageLoaded(const struct mach_header *header, intptr_t slide) {
+    atomic_fetch_add_explicit(&DPImagesLoaded, 1, memory_order_relaxed);
+}
+
+static Class DPLookUpClass(const char *name, uint32_t hash) {
+    enum { DPMissingSlots = 512 };
+    static _Atomic(DPMissingClass *) missing[DPMissingSlots];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ _dyld_register_func_for_add_image(DPImageLoaded); });
+    uint32_t images = atomic_load_explicit(&DPImagesLoaded, memory_order_relaxed);
+    _Atomic(DPMissingClass *) *slot = NULL;
+    DPMissingClass *entry = NULL;
+    for (uint32_t probe = 0; probe < DPMissingSlots; probe++) {
+        _Atomic(DPMissingClass *) *candidate = &missing[(hash + probe) % DPMissingSlots];
+        DPMissingClass *found = atomic_load_explicit(candidate, memory_order_acquire);
+        if (found && strcmp(found->name, name)) continue;
+        slot = candidate;
+        entry = found;
+        break;
+    }
+    if (entry && atomic_load_explicit(&entry->images, memory_order_relaxed) == images) return Nil;
+    Class cls = objc_getClass(name);
+    if (cls) return cls;
+    if (entry) {
+        atomic_store_explicit(&entry->images, images, memory_order_relaxed);
+    } else if (slot) {
+        DPMissingClass *made = malloc(sizeof *made);
+        made->name = strdup(name);
+        atomic_init(&made->images, images);
+        DPMissingClass *empty = NULL;
+        if (!atomic_compare_exchange_strong_explicit(slot, &empty, made, memory_order_release, memory_order_relaxed)) {
+            free((void *)made->name);
+            free(made);
+        }
+    }
+    return Nil;
+}
+
 // Hot hooks look Dia's classes up by name on every call; the slot is only a hint, checked against the class's own name.
 static Class DPClassNamed(const char *name) {
     static _Atomic(void *) cache[256];
@@ -29,7 +78,7 @@ static Class DPClassNamed(const char *name) {
     _Atomic(void *) *slot = &cache[hash & 255];
     Class cls = (__bridge Class)atomic_load_explicit(slot, memory_order_relaxed);
     if (cls && DPSameClassName(class_getName(cls), name)) return cls;
-    cls = objc_getClass(name);
+    cls = DPLookUpClass(name, hash);
     if (cls) atomic_store_explicit(slot, (__bridge void *)cls, memory_order_relaxed);
     return cls;
 }

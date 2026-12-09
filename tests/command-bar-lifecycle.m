@@ -762,6 +762,11 @@ int main(void) {
         objc_registerClassPair(stripCls);
         Class plusCls = objc_allocateClassPair(NSView.class, DPDiaTabSurfaceButton, 0);
         objc_registerClassPair(plusCls);
+        // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
+        Class barCls = objc_allocateClassPair(DPFakeCommandBarView.class, DPDiaCommandBar, 0);
+        objc_registerClassPair(barCls);
+        Class suggestionsCls = objc_allocateClassPair(DPFakeSuggestions.class, DPDiaCommandBarSuggestions, 0);
+        objc_registerClassPair(suggestionsCls);
 
         NSMenu *mainMenu = [[DPCountingMenu alloc] initWithTitle:@"Main"];
         NSMenuItem *fileRoot = [[NSMenuItem alloc] initWithTitle:@"File" action:nil keyEquivalent:@""];
@@ -1293,9 +1298,7 @@ int main(void) {
         gKeyWindow = nil;
         gHiding = NO;
 
-        Class barCls = objc_allocateClassPair(DPFakeCommandBarView.class, DPDiaCommandBar, 0);
         NSWindow *addressBarHost;
-        objc_registerClassPair(barCls);
         gChoice = @"window";
         NSView *barHost = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
         DPCommandBarOverlay *newTabBar = [[DPCommandBarOverlay alloc] initWithFrame:barHost.bounds];
@@ -1352,8 +1355,6 @@ int main(void) {
         CHECK(topB == round(NSMidY(popoverBarB.bounds) - 42),
               "a window without a bar of its own places Cmd+L from its own height, not another window's");
 
-        Class suggestionsCls = objc_allocateClassPair(DPFakeSuggestions.class, DPDiaCommandBarSuggestions, 0);
-        objc_registerClassPair(suggestionsCls);
         Class toolbarCls = objc_allocateClassPair(NSView.class, DPDiaCommandBarToolbar, 0);
         objc_registerClassPair(toolbarCls);
         for (NSString *position in @[ @"macos", @"window", @"page" ])
