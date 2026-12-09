@@ -222,14 +222,41 @@ static void reset(FakeBrowser *browser) {
     DPLittleDiaRemember.on = NO;
 }
 
+static void checkRuleCallSite(void) {
+    // External navigation sequence with displacements adjusted for this small text section.
+    const uint32_t route[] = {
+        0xf940067a, 0xaa1a03e8, 0xf9402660, 0xaa1603f4, 0x94000014, 0x91034268, 0xaa1a03e0, 0xa94a8a61,
+        0xaa1703f4, 0x97fffff3, 0xaa1603e0, 0x94000016, 0xaa1703e0, 0x94000014, 0xf9403268, 0xf9400508,
+        0xaa1a03e0, 0xf9402276, 0xaa1603e1, 0xd63f0100,
+    };
+    uint32_t text[44] = {0};
+    uint32_t *start = text + 4;
+    memcpy(start, route, sizeof route);
+    expect(DPFindRuleCallSite(text, 24) == (uintptr_t)(start + 10), @"one external route yields the navigation return address");
+    expect(!DPFindRuleCallSite(text, 23), @"a truncated route does not match");
+    start[9] = 0x97fffff2;
+    expect(!DPFindRuleCallSite(text, 24), @"an out-of-bounds navigation branch does not match");
+    start[9] = 0x97fffff4;
+    start[11] = 0x94000017;
+    expect(!DPFindRuleCallSite(text, 24), @"the cleanup calls must share their destination");
+    start[13] = 0x94000015;
+    expect(DPFindRuleCallSite(text, 24) == (uintptr_t)(start + 10), @"relocating calls preserves the match");
+    memcpy(start + 20, route, sizeof route);
+    expect(!DPFindRuleCallSite(text, 44), @"ambiguous external route matches are rejected");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         expect(DPLittleDiaRulePopups.experimental && !DPLittleDiaRulePopups.defaultOn &&
                [DPLittleDiaRulePopups.requires isEqualToString:@"littleDiaFollowRules"],
                @"the popup option is experimental, off by default and requires Follow Link Rules");
-        DPLittleDiaRulePopups.on = YES;
+        checkRuleCallSite();
         DPLittleDiaRulePopups.install();
+        expect(!DPLittleDiaRulePopups.unavailable && !DPExternalCallSite && !DPExternalLinks,
+               @"the default-off option skips compatibility detection at launch");
+        DPLittleDiaRulePopups.on = YES;
+        DPLittleDiaRulePopups.apply(&DPLittleDiaRulePopups);
         expect(DPLittleDiaRulePopups.unavailable && !DPLittleDiaRulePopups.on && !DPExternalLinks,
                @"an unknown executable makes only the experimental option unavailable");
         expect(!DPInstallRuleHooks(), @"missing required methods prevent routing hooks from installing");

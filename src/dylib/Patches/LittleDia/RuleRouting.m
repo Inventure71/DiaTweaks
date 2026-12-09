@@ -1,6 +1,7 @@
 #import "RuleRouting.h"
 #import "Commands/GroupTabs/GroupTabs.h"
 #import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
 #import <objc/message.h>
 
 static NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *DPExternalLinks;
@@ -66,8 +67,7 @@ NSString *DPLittleDiaRulePageAddress(id page) {
     return [url isKindOfClass:NSURL.class] ? [url absoluteString] : DPText(url);
 }
 
-// Dia 1.60.1 uses this call site after its asynchronous external URL routing completes.
-// The first navigation of an ordinary new tab uses the same Objective-C selector.
+// Dia's external URL routing and ordinary tab navigation use the same Objective-C selector.
 static BOOL DPRuleNavigationIsExternal(void) {
     for (NSNumber *address in NSThread.callStackReturnAddresses)
         if (address.unsignedLongLongValue == DPExternalCallSite) return YES;
@@ -114,19 +114,46 @@ static id DPRuleNavigation_load(id self, SEL _cmd, NSURL *url, NSURL *origin) {
     return nil;
 }
 
-static uintptr_t DPRuleCallSite(const struct mach_header_64 *header) {
-    if (!header || header->magic != MH_MAGIC_64) return 0;
-    const struct load_command *command = (const struct load_command *)(header + 1);
-    for (uint32_t index = 0; index < header->ncmds; index++) {
-        if (command->cmd == LC_UUID) {
-            // Apple Silicon Dia 1.60.1 (92169). Other builds keep Dia's tab routing.
-            const uint8_t expected[] = {0x84, 0x7a, 0x5c, 0x59, 0x4a, 0x95, 0x34, 0xbd, 0xa1, 0x93, 0x03, 0x76, 0x42, 0x7b, 0xba, 0x31};
-            if (memcmp(((const struct uuid_command *)command)->uuid, expected, sizeof(expected))) return 0;
-            return (uintptr_t)header + 0x61a3500;
-        }
-        command = (const struct load_command *)((const char *)command + command->cmdsize);
+enum { DPRuleNavigationCall = 9, DPRuleFirstRelease = 11, DPRuleSecondRelease = 13 };
+
+// The external route prepares navigation, calls the Swift wrapper with the selected context,
+// then releases the browser and context with the same cleanup function. Mask only BL displacements.
+static const struct { uint32_t value, mask; } DPRuleSignature[] = {
+    {0xf940067a, 0xffffffff}, {0xaa1a03e8, 0xffffffff}, {0xf9402660, 0xffffffff}, {0xaa1603f4, 0xffffffff},
+    {0x94000000, 0xfc000000}, {0x91034268, 0xffffffff}, {0xaa1a03e0, 0xffffffff}, {0xa94a8a61, 0xffffffff},
+    {0xaa1703f4, 0xffffffff}, {0x94000000, 0xfc000000}, {0xaa1603e0, 0xffffffff}, {0x94000000, 0xfc000000},
+    {0xaa1703e0, 0xffffffff}, {0x94000000, 0xfc000000}, {0xf9403268, 0xffffffff}, {0xf9400508, 0xffffffff},
+    {0xaa1a03e0, 0xffffffff}, {0xf9402276, 0xffffffff}, {0xaa1603e1, 0xffffffff}, {0xd63f0100, 0xffffffff},
+};
+
+static int64_t DPRuleBranchDestination(const uint32_t *code, NSUInteger index) {
+    int64_t displacement = code[index] & 0x03ffffff;
+    if (displacement & 0x02000000) displacement -= 0x04000000;
+    return (int64_t)index + displacement;
+}
+
+static uintptr_t DPFindRuleCallSite(const uint32_t *code, NSUInteger count) {
+    const NSUInteger length = sizeof DPRuleSignature / sizeof *DPRuleSignature;
+    if (!code || count < length) return 0;
+    uintptr_t site = 0;
+    for (NSUInteger i = 0; i <= count - length; i++) {
+        NSUInteger word = 0;
+        while (word < length && (code[i + word] & DPRuleSignature[word].mask) == DPRuleSignature[word].value) word++;
+        if (word != length) continue;
+        int64_t navigation = DPRuleBranchDestination(code, i + DPRuleNavigationCall);
+        if (navigation < 0 || (uint64_t)navigation >= count ||
+            DPRuleBranchDestination(code, i + DPRuleFirstRelease) != DPRuleBranchDestination(code, i + DPRuleSecondRelease)) continue;
+        if (site) return 0;
+        site = (uintptr_t)(code + i + DPRuleNavigationCall + 1);
     }
-    return 0;
+    return site;
+}
+
+static uintptr_t DPRuleCallSite(const struct mach_header_64 *header) {
+    if (!header || header->magic != MH_MAGIC_64 || header->filetype != MH_EXECUTE || header->cputype != CPU_TYPE_ARM64) return 0;
+    unsigned long size = 0;
+    const uint32_t *code = (const uint32_t *)getsectiondata(header, "__TEXT", "__text", &size);
+    return DPFindRuleCallSite(code, size / sizeof *code);
 }
 
 static BOOL DPInstallRuleHooks(void) {
@@ -147,17 +174,24 @@ static BOOL DPInstallRuleHooks(void) {
         DPIsHooked(navigation, load, (IMP)DPRuleNavigation_load);
 }
 
-static void DPInstallLittleDiaRuleRouting(void) {
+static void DPApplyLittleDiaRuleRouting(DPPatch *patch) {
+    patch->progress = patch->on;
+    if (!patch->on || patch->unavailable || DPExternalLinks) return;
     DPExternalCallSite = DPRuleCallSite((const struct mach_header_64 *)_dyld_get_image_header(0));
     if (!DPExternalCallSite || !DPInstallRuleHooks()) {
-        DPLittleDiaRulePopups.unavailable = YES;
-        DPLittleDiaRulePopups.on = NO;
+        patch->unavailable = YES;
+        patch->on = NO;
+        patch->progress = NO;
         return;
     }
     DPWebPagesByNavigation = [NSMapTable weakToWeakObjectsMapTable];
     DPBrowsersByNavigation = [NSMapTable weakToWeakObjectsMapTable];
     DPInstallLittleDiaRulePopup();
     DPExternalLinks = [NSMutableDictionary dictionary];
+}
+
+static void DPInstallLittleDiaRuleRouting(void) {
+    DPApplyLittleDiaRuleRouting(&DPLittleDiaRulePopups);
 }
 
 DP_PATCH(DPLittleDiaRulePopups) {
@@ -171,4 +205,5 @@ DP_PATCH(DPLittleDiaRulePopups) {
     .experimental = YES,
     .classes = DPClasses(DPDiaBrowser, DPDiaWebContents, DPDiaNavigationController, DPDiaBrowserDelegate, DPDiaWindow),
     .install = DPInstallLittleDiaRuleRouting,
+    .apply = DPApplyLittleDiaRuleRouting,
 };
