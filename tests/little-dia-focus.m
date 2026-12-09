@@ -1,6 +1,8 @@
 #import "Patches/LittleDia/Window.m"
 #import "runloop.h"
 
+void DPLittleDiaTrackRulePopup(id browser, id page) {}
+
 DPPatch DPLittleDia, DPLittleDiaRemember;
 static NSMapTable<NSWindow *, NSNumber *> *gRestoreCounts;
 void DPRestoreStack(NSWindow *little, NSDictionary *noted) {

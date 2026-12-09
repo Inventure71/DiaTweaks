@@ -1,6 +1,7 @@
 #import "Patches/LittleDia/Route.m"
 #import "Patches/LittleDia/Stack.m"
 #import "Patches/LittleDia/Extension.m"
+#import "Patches/LittleDia/RuleFocus.m"
 
 DPPatch DPLittleDia, DPLittleDiaFollowRules, DPLittleDiaRemember;
 
@@ -10,7 +11,9 @@ static NSMutableArray<NSAppleEventDescriptor *> *gOriginalEvents;
 static NSMutableArray<NSArray<NSURL *> *> *gOriginalOpenURLs;
 static id gCommandBrowser;
 static NSMapTable<NSWindow *, id> *gBrowserByWindow;
+static NSMapTable<id, NSWindow *> *gWindowByBrowser;
 static NSHashTable<NSWindow *> *gLittleWindows;
+static NSMutableArray<NSURL *> *gRoutedURLs;
 
 NSSize DPLittleDiaSize(void) { return NSMakeSize(1000, 700); }
 NSRect DPLittleDiaSavedFrame(void) { return gSavedFrame; }
@@ -23,6 +26,9 @@ void DPDropExtension(NSString *folder) {}
 NSString *DPAppSupport(NSString *path) { return [@"/nonexistent" stringByAppendingPathComponent:path]; }
 id DPCommandBrowser(void) { return gCommandBrowser; }
 id DPBrowserOfWindow(NSWindow *window) { return [gBrowserByWindow objectForKey:window]; }
+NSWindow *DPBrowserWindow(id browser) { return [gWindowByBrowser objectForKey:browser]; }
+void DPInstallLittleDiaRuleRouting(void) {}
+void DPLittleDiaTrackExternalLinks(NSArray<NSURL *> *urls) { [gRoutedURLs addObjectsFromArray:urls]; }
 
 static NSEventModifierFlags DPEvent_modifierFlags(id self, SEL _cmd) { return 0; }
 static NSPoint DPEvent_mouseLocation(id self, SEL _cmd) { return NSMakePoint(-100000, -100000); }
@@ -109,6 +115,48 @@ static void expect(BOOL ok, NSString *what) {
     printf("FAIL: %s\n", what.UTF8String);
 }
 
+@interface _TtC6Window14PlatformWindow : NSWindow
+@property BOOL onTestSpace;
+@property NSUInteger focusCalls;
+@end
+@implementation _TtC6Window14PlatformWindow
+- (BOOL)isOnActiveSpace { return self.onTestSpace; }
+- (void)makeKeyAndOrderFront:(id)sender { self.focusCalls++; }
+@end
+
+static void checkRuleFocus(void) {
+    gWindowByBrowser = [NSMapTable strongToWeakObjectsMapTable];
+    DPInstallLittleDiaRuleFocus();
+    _TtC6Window14PlatformWindow *target = [[_TtC6Window14PlatformWindow alloc] initWithContentRect:NSMakeRect(0, 0, 80, 80)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    _TtC6Window14PlatformWindow *other = [[_TtC6Window14PlatformWindow alloc] initWithContentRect:NSMakeRect(0, 0, 80, 80)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    id routedBrowser = [NSObject new], second = [NSObject new];
+    [gWindowByBrowser setObject:target forKey:routedBrowser];
+    [gWindowByBrowser setObject:target forKey:second];
+    DPLittleDia.on = DPLittleDiaFollowRules.on = YES;
+    DPBeginLittleDiaRuleFocus(routedBrowser);
+    [target makeKeyAndOrderFront:nil];
+    [other makeKeyAndOrderFront:nil];
+    expect(target.focusCalls == 0 && other.focusCalls == 1, @"only the routed main window on another desktop defers focus");
+    DPBeginLittleDiaRuleFocus(second);
+    DPEndLittleDiaRuleFocus(routedBrowser, NO);
+    [target makeKeyAndOrderFront:nil];
+    expect(target.focusCalls == 0, @"finishing one route does not release another route's window");
+    DPEndLittleDiaRuleFocus(second, YES);
+    expect(target.focusCalls == 1, @"a native fallback replays a deferred focus request");
+    DPBeginLittleDiaRuleFocus(routedBrowser);
+    target.onTestSpace = YES;
+    [target makeKeyAndOrderFront:nil];
+    target.onTestSpace = NO;
+    [target makeKeyAndOrderFront:nil];
+    DPEndLittleDiaRuleFocus(routedBrowser, NO);
+    expect(target.focusCalls == 2, @"a successful popup drops deferred focus and same-desktop focus passes through");
+    [target makeKeyAndOrderFront:nil];
+    expect(target.focusCalls == 3, @"normal focus resumes after routing ends");
+    DPLittleDiaFollowRules.on = NO;
+}
+
 @interface FakeEvent : NSObject <NSCopying>
 @property (nonatomic, strong) NSAppleEventDescriptor *inner;
 @property (nonatomic, strong) NSNumber *senderPID;
@@ -160,6 +208,7 @@ static void reset(FakeBrowser *browser) {
     [gExpected removeAllObjects];
     [gOriginalEvents removeAllObjects];
     [gOriginalOpenURLs removeAllObjects];
+    [gRoutedURLs removeAllObjects];
     [browser.sentPayloads removeAllObjects];
     [gBrowserByWindow removeAllObjects];
     [DPPutAway removeAllObjects];
@@ -174,12 +223,14 @@ static void reset(FakeBrowser *browser) {
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        checkRuleFocus();
         // Held Option sends links to a tab, and the pointer picks the screen: neither may come from the host.
         DPHookClass(object_getClass(NSEvent.class), @selector(modifierFlags), (IMP)DPEvent_modifierFlags);
         DPHookClass(object_getClass(NSEvent.class), @selector(mouseLocation), (IMP)DPEvent_mouseLocation);
         gExpected = [NSMutableArray array];
         gOriginalEvents = [NSMutableArray array];
         gOriginalOpenURLs = [NSMutableArray array];
+        gRoutedURLs = [NSMutableArray array];
         gBrowserByWindow = [NSMapTable weakToStrongObjectsMapTable];
         gLittleWindows = [NSHashTable weakObjectsHashTable];
         DPPutAway = [NSMutableArray array];
@@ -252,6 +303,9 @@ int main(void) {
         [manager handleEvent:makeGetURL(@"https://example.com/rules", getpid() + 1, YES) withReplyEvent:nullReply];
         [delegate application:NSApp openURLs:@[ [NSURL URLWithString:@"https://example.com/rules-delegate"] ]];
         expect(browser.sentPayloads.count == 0 && gOriginalEvents.count == 1 && gOriginalOpenURLs.count == 1, @"Follow Rules passes both GURL and openURLs untouched");
+        expect([gRoutedURLs isEqualToArray:@[ [NSURL URLWithString:@"https://example.com/rules"],
+                                         [NSURL URLWithString:@"https://example.com/rules-delegate"] ]],
+               @"Follow Rules tracks the external URLs without choosing the front browser");
 
         reset(browser);
         [delegate application:NSApp openURLs:@[ [NSURL URLWithString:@"https://example.com/direct"] ]];

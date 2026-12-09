@@ -85,6 +85,7 @@ void DPReturnToSource(pid_t pid, NSWindow *little, NSArray<NSDictionary *> *stac
 void DPBringBackPutAway(NSWindow *little) {}
 BOOL DPHideAgain(void) { return NO; }
 void DPInstallLittleDiaStack(void) {}
+void DPLittleDiaTrackRulePopup(id browser, id page) {}
 void DPSaveLittleDiaFrame(NSRect frame) {}
 BOOL DPSendToLittleDia(NSDictionary *request) { return NO; }
 NSDictionary *DPLittleDiaTab(NSWindow *window, NSString *action) { return nil; }

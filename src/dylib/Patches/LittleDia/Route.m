@@ -9,7 +9,7 @@ static BOOL DPOnScreens(NSRect frame, NSArray<NSValue *> *screens) {
     return NO;
 }
 
-static NSRect DPLittleDiaFrame(void) {
+NSRect DPLittleDiaFrame(void) {
     NSArray<NSScreen *> *screens = NSScreen.screens;
     NSRect left = DPLittleDiaRemember.on ? DPLittleDiaSavedFrame() : NSZeroRect;
     if (DPOnScreens(left, [screens valueForKey:@"frame"])) return left;
@@ -110,8 +110,12 @@ static NSAppleEventDescriptor *DPGetURLEvent(NSURL *url) {
 }
 
 static void DPOpenURLEvents_handle(id self, SEL _cmd, NSAppleEventDescriptor *event, NSAppleEventDescriptor *reply) {
-    NSArray<NSURL *> *urls = DPLittleDia.on && !DPLittleDiaFollowRules.on ? DPLittleDiaLinks(event) : nil;
+    NSArray<NSURL *> *urls = DPLittleDia.on ? DPLittleDiaLinks(event) : nil;
     if (!urls.count) return DPCallOriginal(DPOpenURLEvents_handle, self, event, reply);
+    if (DPLittleDiaFollowRules.on) {
+        DPLittleDiaTrackExternalLinks(urls);
+        return DPCallOriginal(DPOpenURLEvents_handle, self, event, reply);
+    }
     DPLinkArrived();
     NSDictionary *noted = DPNoteStackForLink();
     NSAppleEventDescriptor *kept = urls.count == 1 ? [event copy] : nil;  // The event is the system's and is gone once this returns.
@@ -126,12 +130,16 @@ static void DPOpenURLEvents_handle(id self, SEL _cmd, NSAppleEventDescriptor *ev
 
 // Cold-launch or direct LaunchServices URL opens can reach AppDelegate before OpenURLEventManager registers.
 static void DPAppDelegate_openURLs(id self, SEL _cmd, NSApplication *app, NSArray<NSURL *> *urls) {
-    if (!DPLittleDia.on || DPLittleDiaFollowRules.on || (NSEvent.modifierFlags & NSEventModifierFlagOption)
+    if (!DPLittleDia.on || (NSEvent.modifierFlags & NSEventModifierFlagOption)
         || DPIsFromSelf(NSAppleEventManager.sharedAppleEventManager.currentAppleEvent))
         return DPCallOriginal(DPAppDelegate_openURLs, self, app, urls);
     NSMutableArray<NSURL *> *web = [NSMutableArray array], *other = [NSMutableArray array];
     for (NSURL *url in urls) [(DPIsWebURL(url) ? web : other) addObject:url];
     if (!web.count) return DPCallOriginal(DPAppDelegate_openURLs, self, app, urls);
+    if (DPLittleDiaFollowRules.on) {
+        DPLittleDiaTrackExternalLinks(web);
+        return DPCallOriginal(DPAppDelegate_openURLs, self, app, urls);
+    }
     if (other.count) DPCallOriginal(DPAppDelegate_openURLs, self, app, other);
     else DPLinkArrived();
     NSDictionary *noted = DPNoteStackForLink();
@@ -163,6 +171,7 @@ void DPOpenBlankLittleDia(void) {
 }
 
 void DPInstallLittleDiaRoute(void) {
+    DPInstallLittleDiaRuleRouting();
     DPHook(DPDiaOpenURLEvents, @selector(handleEvent:withReplyEvent:), (IMP)DPOpenURLEvents_handle);
     DPHook(DPDiaAppDelegate, @selector(application:openURLs:), (IMP)DPAppDelegate_openURLs);
 }

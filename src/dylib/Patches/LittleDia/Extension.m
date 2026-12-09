@@ -15,7 +15,8 @@ static NSString *const kManifest = @"{\n"
     @"  \"background\": { \"service_worker\": \"worker.js\" }\n"
     @"}\n";
 
-static NSString *const kWorker = @"const popupTab = async ({ tabId, url }) => {\n"
+static NSString *const kWorker = @"const routed = new Set();\n"
+    @"const popupTab = async ({ tabId, url }) => {\n"
     @"  const byId = tabId ? await chrome.tabs.get(tabId).catch(() => null) : null;\n"
     @"  if (byId) return byId;\n"
     @"  const tabs = await chrome.tabs.query({ windowType: 'popup' });\n"
@@ -23,10 +24,17 @@ static NSString *const kWorker = @"const popupTab = async ({ tabId, url }) => {\
     @"};\n"
     @"chrome.omnibox.onInputEntered.addListener(async (text) => {\n"
     @"  const request = JSON.parse(text);\n"
-    @"  if (request.action === 'open') {\n"
+    @"  if (request.action === 'open' || request.action === 'openRouted') {\n"
     @"    const { url, left, top, width, height, until } = request;\n"
     @"    if (Date.now() > until) return;\n"
-    @"    return chrome.windows.create({ url, type: 'popup', focused: true, left, top, width, height });\n"
+    @"    if (request.action === 'openRouted') {\n"
+    @"      if (routed.has(url)) return;\n"
+    @"      routed.add(url);\n"
+    @"      setTimeout(() => routed.delete(url), until - Date.now());\n"
+    @"    }\n"
+    @"    const popup = await chrome.windows.create({ url, type: 'popup', focused: true, left, top, width, height });\n"
+    @"    if (request.action === 'openRouted' && Date.now() >= until && popup?.id) await chrome.windows.remove(popup.id).catch(() => {});\n"
+    @"    return popup;\n"
     @"  }\n"
     @"  const tab = await popupTab(request);\n"
     @"  if (!tab) return;\n"
@@ -132,7 +140,7 @@ static id DPExtensions(id browser) {
     return [context respondsToSelector:@selector(extensions)] ? DPMsg(context, @selector(extensions)) : nil;
 }
 
-static BOOL DPBrowserReady(id browser) {
+BOOL DPLittleDiaBrowserReady(id browser) {
     id extensions = DPExtensions(browser);
     SEL trigger = @selector(triggerExtensionOmniboxInput:inputText:disposition:);
     if (!gExtensionID || ![browser respondsToSelector:trigger] || ![extensions respondsToSelector:@selector(isExtensionSystemReady)]
@@ -145,17 +153,17 @@ static BOOL DPBrowserReady(id browser) {
 // DPLinkArrived orders hidden Dia windows out before routing, leaving orderedWindows empty.
 static id DPLittleDiaBrowser(BOOL readyOnly) {
     id browser = DPCommandBrowser();
-    if (browser && DPBrowserReady(browser)) return browser;
+    if (browser && DPLittleDiaBrowserReady(browser)) return browser;
     id fallback = browser;
     for (NSWindow *window in DPPutAwayWindows()) {
         id candidate = DPBrowserOfWindow(window);
-        if (candidate && DPBrowserReady(candidate)) return candidate;
+        if (candidate && DPLittleDiaBrowserReady(candidate)) return candidate;
         if (!fallback) fallback = candidate;
     }
     for (NSWindow *window in NSApp.windows) {
         if (DPIsLittleDiaWindow(window) || (!window.visible && !window.miniaturized)) continue;
         id candidate = DPBrowserOfWindow(window);
-        if (candidate && DPBrowserReady(candidate)) return candidate;
+        if (candidate && DPLittleDiaBrowserReady(candidate)) return candidate;
         if (!fallback) fallback = candidate;
     }
     return readyOnly ? nil : fallback;
@@ -185,13 +193,20 @@ BOOL DPLittleDiaReady(void) {
     return gReadyCache != 0;
 }
 
-BOOL DPSendToLittleDia(NSDictionary *request) {
-    id browser = DPLittleDiaBrowser(YES);
-    if (!browser) return NO;
+static BOOL DPSendToBrowser(NSDictionary *request, id browser) {
     NSData *json = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
     NSString *text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
     if (!text) return NO;
     void (*send)(id, SEL, NSString *, NSString *, long) = (void *)objc_msgSend;
     send(browser, @selector(triggerExtensionOmniboxInput:inputText:disposition:), gExtensionID, text, 1);
     return YES;
+}
+
+BOOL DPSendToLittleDia(NSDictionary *request) {
+    id browser = DPLittleDiaBrowser(YES);
+    return browser && DPSendToBrowser(request, browser);
+}
+
+BOOL DPSendToLittleDiaInBrowser(NSDictionary *request, id browser) {
+    return DPLittleDiaBrowserReady(browser) && DPSendToBrowser(request, browser);
 }

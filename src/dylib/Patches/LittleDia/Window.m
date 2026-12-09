@@ -113,28 +113,16 @@ static BOOL DPPairRequest(NSUInteger *request, NSUInteger *page) {
     }
 }
 
-static void DPClaim(NSWindow *window) {
-    if (!window || !DPIsKind(window, DPDiaPopupWindow) || DPGet(window, &DPLittleKey) || DPGet(window, &DPNotLittleKey) || !DPExpected.count) return;
-    NSUInteger at = 0, pageAt = NSNotFound;
-    if (DPPendingPages.count && !DPPairRequest(&at, &pageAt)) {
-        DPSet(window, &DPNotLittleKey, @YES);
-        return;
-    }
-    NSDictionary *link = DPExpected[at], *noted = link[@"noted"];
-    [DPExpected removeObjectAtIndex:at];
+static void DPFinishClaim(NSWindow *window, id page, NSRect frame, NSDictionary *noted, NSString *key) {
     DPSet(window, &DPLittleKey, @YES);
     if ([noted[@"source"] intValue]) DPSet(window, &DPSourceKey, noted[@"source"]);
-    if (pageAt != NSNotFound) {
-        DPSetLittlePage(window, DPPendingPages[pageAt]);
-        [DPPendingPages removeObjectAtIndex:pageAt];
+    if (page) {
+        DPSetLittlePage(window, page);
     } else {
-        DPSet(window, &DPAwaitedKey, link[@"key"]);
+        DPSet(window, &DPAwaitedKey, key);
         [DPWindowsAwaitingPage addPointer:(__bridge void *)window];
     }
-    // Discard unmatched pending pages so later popups don't inherit a non-Little-Dia page.
-    if (!DPExpected.count) [DPPendingPages removeAllObjects];
-    NSRect frame = [link[@"frame"] rectValue];
-    DPSet(window, &DPOpenedKey, link[@"frame"]);
+    DPSet(window, &DPOpenedKey, [NSValue valueWithRect:frame]);
     [window setFrame:frame display:YES];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -150,14 +138,39 @@ static void DPClaim(NSWindow *window) {
     });
     DPRefreshLittleDiaWindows();
     DPFocusPage(window);
+}
+
+static void DPClaim(NSWindow *window) {
+    if (!window || !DPIsKind(window, DPDiaPopupWindow) || DPGet(window, &DPLittleKey) || DPGet(window, &DPNotLittleKey) || !DPExpected.count) return;
+    NSUInteger at = 0, pageAt = NSNotFound;
+    if (DPPendingPages.count && !DPPairRequest(&at, &pageAt)) {
+        DPSet(window, &DPNotLittleKey, @YES);
+        return;
+    }
+    NSDictionary *link = DPExpected[at];
+    [DPExpected removeObjectAtIndex:at];
+    id page = pageAt == NSNotFound ? nil : DPPendingPages[pageAt];
+    if (page) [DPPendingPages removeObjectAtIndex:pageAt];
+    // Discard unmatched pending pages so later popups don't inherit a non-Little-Dia page.
+    if (!DPExpected.count) [DPPendingPages removeAllObjects];
+    DPFinishClaim(window, page, [link[@"frame"] rectValue], link[@"noted"], link[@"key"]);
     if (link[@"claimed"]) ((void (^)(NSWindow *))link[@"claimed"])(window);
+}
+
+BOOL DPClaimLittleDiaRulePopup(NSWindow *window, id page, id browser, NSRect frame, NSDictionary *noted) {
+    if (!DPIsKind(window, DPDiaPopupWindow) || !page || DPIsLittleDiaWindow(window)) return NO;
+    DPSet(page, &DPProfileKey, DPProfileNameOf(browser));
+    DPFinishClaim(window, page, frame, noted, nil);
+    return YES;
 }
 
 static void DPBrowser_didCreate(id self, SEL _cmd, id browser, id page, BOOL active) {
     DPCallOriginal(DPBrowser_didCreate, self, browser, page, active);
-    if (!DPLittleDia.on || !page || (!DPExpected.count && !DPWindowsAwaitingPage.count)) return;
+    if (!DPLittleDia.on || !page) return;
     long (*type)(id, SEL) = (void *)objc_msgSend;
     if (![browser respondsToSelector:@selector(type)] || type(browser, @selector(type)) != 2) return;
+    DPLittleDiaTrackRulePopup(browser, page);
+    if (!DPExpected.count && !DPWindowsAwaitingPage.count) return;
     DPSet(page, &DPProfileKey, DPProfileNameOf(browser));
     [DPWindowsAwaitingPage compact];
     NSString *found = DPPageAddress(page);
