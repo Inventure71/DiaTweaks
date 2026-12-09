@@ -180,4 +180,42 @@ expect "apply --tweaks signs DiaPatches.dylib" codesign --verify --strict "$temp
 expect "apply --tweaks signs diapatch" codesign --verify --strict "$temporary/apply-home/bin/diapatch"
 expect "apply --tweaks signs diatweaks" codesign --verify --strict "$temporary/apply-home/bin/diatweaks"
 
+# Dia quarantines what its children write, and codesign rewrites what it signs.
+cat > "$temporary/quarantined.c" <<'C'
+#include <dlfcn.h>
+#include <stdint.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    void *lib = dlopen("/usr/lib/system/libquarantine.dylib", RTLD_NOW);
+    void *(*alloc)(void) = lib ? dlsym(lib, "_qtn_proc_alloc") : 0;
+    int (*identifier)(void *, const char *) = lib ? dlsym(lib, "_qtn_proc_set_identifier") : 0;
+    int (*flags)(void *, uint32_t) = lib ? dlsym(lib, "_qtn_proc_set_flags") : 0;
+    int (*apply)(void *) = lib ? dlsym(lib, "_qtn_proc_apply_to_self") : 0;
+    if (argc < 2 || !alloc || !identifier || !flags || !apply) return 2;
+    void *process = alloc();
+    identifier(process, "Dia");
+    flags(process, 0x0081);
+    if (apply(process)) return 3;
+    execv(argv[1], argv + 1);
+    return 4;
+}
+C
+clang -o "$temporary/quarantined" "$temporary/quarantined.c"
+"$temporary/quarantined" /usr/bin/touch "$temporary/quarantined-probe"
+expect "a quarantined run stamps quarantine on what it writes" sh -c "xattr -p com.apple.quarantine '$temporary/quarantined-probe' >/dev/null"
+staged="$temporary/quarantined-home/staged/DiaTweaks"
+mkdir -p "$staged/app-icons"
+for name in DiaPatches.dylib diapatch diatweaks; do
+    cp "$diapatch" "$staged/$name"
+    codesign --remove-signature "$staged/$name"
+done
+printf '{}' > "$staged/patches.json"
+printf '<plist><dict><key>digest</key><string>sha256:aaaa</string><key>tag</key><string>v2.0.0</string></dict></plist>' > "$staged/release.plist"
+DIAPATCH_HOME="$temporary/quarantined-home" DIAPATCH_CACHE="$temporary/quarantined-cache" DIAPATCH_RELEASES="file://$temporary/release.json" \
+    DIAPATCH_IDENTITY="-" "$temporary/quarantined" "$diapatch" apply --tweaks >/dev/null
+for installed in DiaPatches.dylib bin/diapatch bin/diatweaks; do
+    expect "apply --tweaks from Dia signs $installed" codesign --verify --strict "$temporary/quarantined-home/$installed"
+    expect "apply --tweaks from Dia leaves $installed unquarantined" sh -c "! xattr -p com.apple.quarantine '$temporary/quarantined-home/$installed' >/dev/null 2>&1"
+done
+
 [ "$failures" = 0 ]

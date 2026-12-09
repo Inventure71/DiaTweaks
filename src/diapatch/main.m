@@ -927,7 +927,7 @@ static BOOL applyTweaks(void) {
     if (!tag) return removeTree(gStagedTweaks);
     NSDictionary<NSString *, NSString *> *targets = tweaksTargets();
     removeRelay();
-    BOOL ok = makeDir(inHome(@"bin")) && unquarantine(gStagedTweaks);
+    BOOL ok = makeDir(inHome(@"bin"));
     // Records each staged item's inode so a resumed apply never swaps an old swapped-out item back.
     NSString *started = [gStagedTweaks stringByAppendingPathComponent:@".applying"];
     BOOL resumed = exists(started);
@@ -938,6 +938,8 @@ static BOOL applyTweaks(void) {
             ok = ok && (!exists(staged) || signBinary(staged, identity));
         }
     }
+    // Under Dia, what codesign rewrites is quarantined again, so this comes after signing.
+    ok = ok && unquarantine(gStagedTweaks);
     NSDictionary *manifest = resumed ? [NSDictionary dictionaryWithContentsOfFile:started] : nil;
     NSMutableDictionary<NSString *, NSNumber *> *inodes = [NSMutableDictionary dictionary];
     for (NSString *name in targets) {
