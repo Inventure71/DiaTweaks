@@ -3,7 +3,7 @@
 #import <mach-o/dyld.h>
 #import <objc/message.h>
 
-static NSMutableDictionary<NSString *, NSDictionary *> *DPExternalLinks;
+static NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *DPExternalLinks;
 static NSMapTable *DPWebPagesByNavigation, *DPBrowsersByNavigation;
 static const NSTimeInterval DPRouteWait = 5;
 
@@ -11,16 +11,32 @@ BOOL DPLittleDiaRuleRoutingActive(void) {
     return DPExternalLinks && DPLittleDia.on && DPLittleDiaFollowRules.on && NSThread.isMainThread;
 }
 
+static void DPForgetExternalLink(NSString *address, NSDictionary *entry) {
+    NSMutableArray<NSDictionary *> *pending = DPExternalLinks[address];
+    [pending removeObjectIdenticalTo:entry];
+    if (!pending.count) [DPExternalLinks removeObjectForKey:address];
+}
+
+static NSDictionary *DPNextExternalLink(NSString *address) {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    for (NSDictionary *entry in DPExternalLinks[address])
+        if (now < [entry[@"deadline"] doubleValue]) return entry;
+    return nil;
+}
+
 void DPLittleDiaTrackExternalLinks(NSArray<NSURL *> *urls) {
     if (!DPLittleDiaRuleRoutingActive()) return;
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + DPRouteWait;
-    NSDictionary *entry = @{@"deadline": @(deadline), @"stack": DPNoteStackForLink() ?: @{}};
+    NSDictionary *stack = DPNoteStackForLink() ?: @{};
     for (NSURL *url in urls) {
         NSString *address = url.absoluteString;
         if (!address.length) continue;
-        DPExternalLinks[address] = entry;
+        NSMutableArray<NSDictionary *> *pending = DPExternalLinks[address];
+        if (!pending) DPExternalLinks[address] = pending = [NSMutableArray array];
+        NSDictionary *entry = @{@"deadline": @(deadline), @"stack": stack};
+        [pending addObject:entry];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, DPRouteWait * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            if (DPExternalLinks[address] == entry) [DPExternalLinks removeObjectForKey:address];
+            DPForgetExternalLink(address, entry);
         });
     }
 }
@@ -59,15 +75,14 @@ static BOOL DPRuleNavigationIsExternal(void) {
 
 static id DPRuleNavigation_load(id self, SEL _cmd, NSURL *url, NSURL *origin) {
     NSString *address = url.absoluteString;
-    NSDictionary *entry = !origin && DPLittleDiaRuleRoutingActive() && address ? DPExternalLinks[address] : nil;
+    NSDictionary *entry = !origin && DPLittleDiaRuleRoutingActive() && address ? DPNextExternalLink(address) : nil;
     id page = entry ? [DPWebPagesByNavigation objectForKey:self] : nil;
     id browser = page ? [DPBrowsersByNavigation objectForKey:self] : nil;
     NSString *profile = browser ? DPLittleDiaRuleProfile(browser) : nil;
-    if (!profile.length || NSProcessInfo.processInfo.systemUptime >= [entry[@"deadline"] doubleValue] ||
-        !DPRuleNavigationIsExternal())
+    if (!profile.length || !DPRuleNavigationIsExternal())
         return DPCallOriginal(DPRuleNavigation_load, self, url, origin);
 
-    [DPExternalLinks removeObjectForKey:address];
+    DPForgetExternalLink(address, entry);
     DPBeginLittleDiaRuleFocus(browser);
     __weak id originalPage = page, originalNavigation = self;
     dispatch_async(dispatch_get_main_queue(), ^{

@@ -2,6 +2,7 @@
 #import "Patches/LittleDia/Stack.m"
 #import "Patches/LittleDia/Extension.m"
 #import "Patches/LittleDia/RuleFocus.m"
+#import "Patches/LittleDia/RuleRouting.m"
 
 DPPatch DPLittleDia, DPLittleDiaFollowRules, DPLittleDiaRemember;
 
@@ -13,7 +14,6 @@ static id gCommandBrowser;
 static NSMapTable<NSWindow *, id> *gBrowserByWindow;
 static NSMapTable<id, NSWindow *> *gWindowByBrowser;
 static NSHashTable<NSWindow *> *gLittleWindows;
-static NSMutableArray<NSURL *> *gRoutedURLs;
 
 NSSize DPLittleDiaSize(void) { return NSMakeSize(1000, 700); }
 NSRect DPLittleDiaSavedFrame(void) { return gSavedFrame; }
@@ -27,8 +27,9 @@ NSString *DPAppSupport(NSString *path) { return [@"/nonexistent" stringByAppendi
 id DPCommandBrowser(void) { return gCommandBrowser; }
 id DPBrowserOfWindow(NSWindow *window) { return [gBrowserByWindow objectForKey:window]; }
 NSWindow *DPBrowserWindow(id browser) { return [gWindowByBrowser objectForKey:browser]; }
-void DPInstallLittleDiaRuleRouting(void) {}
-void DPLittleDiaTrackExternalLinks(NSArray<NSURL *> *urls) { [gRoutedURLs addObjectsFromArray:urls]; }
+void DPInstallLittleDiaRulePopup(void) {}
+void DPOpenLittleDiaRulePopup(id browser, NSString *profile, NSDictionary *stack,
+                             void (^ready)(id, NSWindow *), void (^fallback)(void)) {}
 
 static NSEventModifierFlags DPEvent_modifierFlags(id self, SEL _cmd) { return 0; }
 static NSPoint DPEvent_mouseLocation(id self, SEL _cmd) { return NSMakePoint(-100000, -100000); }
@@ -208,7 +209,7 @@ static void reset(FakeBrowser *browser) {
     [gExpected removeAllObjects];
     [gOriginalEvents removeAllObjects];
     [gOriginalOpenURLs removeAllObjects];
-    [gRoutedURLs removeAllObjects];
+    [DPExternalLinks removeAllObjects];
     [browser.sentPayloads removeAllObjects];
     [gBrowserByWindow removeAllObjects];
     [DPPutAway removeAllObjects];
@@ -230,7 +231,7 @@ int main(void) {
         gExpected = [NSMutableArray array];
         gOriginalEvents = [NSMutableArray array];
         gOriginalOpenURLs = [NSMutableArray array];
-        gRoutedURLs = [NSMutableArray array];
+        DPExternalLinks = [NSMutableDictionary dictionary];
         gBrowserByWindow = [NSMapTable weakToStrongObjectsMapTable];
         gLittleWindows = [NSHashTable weakObjectsHashTable];
         DPPutAway = [NSMutableArray array];
@@ -303,9 +304,21 @@ int main(void) {
         [manager handleEvent:makeGetURL(@"https://example.com/rules", getpid() + 1, YES) withReplyEvent:nullReply];
         [delegate application:NSApp openURLs:@[ [NSURL URLWithString:@"https://example.com/rules-delegate"] ]];
         expect(browser.sentPayloads.count == 0 && gOriginalEvents.count == 1 && gOriginalOpenURLs.count == 1, @"Follow Rules passes both GURL and openURLs untouched");
-        expect([gRoutedURLs isEqualToArray:@[ [NSURL URLWithString:@"https://example.com/rules"],
-                                         [NSURL URLWithString:@"https://example.com/rules-delegate"] ]],
+        expect(DPExternalLinks.count == 2 && DPNextExternalLink(@"https://example.com/rules") &&
+               DPNextExternalLink(@"https://example.com/rules-delegate"),
                @"Follow Rules tracks the external URLs without choosing the front browser");
+
+        NSString *repeated = @"https://example.com/rules";
+        NSDictionary *firstRequest = DPNextExternalLink(repeated);
+        [manager handleEvent:makeGetURL(repeated, getpid() + 1, YES) withReplyEvent:nullReply];
+        expect(DPNextExternalLink(repeated) == firstRequest, @"a repeated URL preserves the earlier pending request");
+        DPForgetExternalLink(repeated, firstRequest);
+        NSDictionary *secondRequest = DPNextExternalLink(repeated);
+        expect(secondRequest && secondRequest != firstRequest, @"the repeated URL retains its own pending request");
+        DPForgetExternalLink(repeated, firstRequest);
+        expect(DPNextExternalLink(repeated) == secondRequest, @"an earlier request timeout does not discard a newer request");
+        if (secondRequest) DPForgetExternalLink(repeated, secondRequest);
+        expect(!DPExternalLinks[repeated], @"the URL is cleared after the last request is consumed");
 
         reset(browser);
         [delegate application:NSApp openURLs:@[ [NSURL URLWithString:@"https://example.com/direct"] ]];
