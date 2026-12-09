@@ -21,7 +21,7 @@ static BOOL DPCountLookup(const char *name, Class *cls) {
 
 int main(void) {
     @autoreleasepool {
-        [NSApplication sharedApplication];
+        // Starting NSApplication can load frameworks in the background and invalidate misses before our explicit dlopen.
         objc_setHook_getClass(DPCountLookup, &DPPreviousLookup);
         NSView *view = [NSView new];
 
